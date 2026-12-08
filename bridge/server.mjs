@@ -21,10 +21,12 @@ import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
+import { spawn } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
 import {
@@ -34,6 +36,53 @@ import {
   fetchTargetProblem,
   fileRoots,
 } from './policy.mjs'
+
+const BRIDGE_DIR = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = resolvePath(BRIDGE_DIR, '..')
+
+/**
+ * Load .env.local and .env from the repo root without overwriting explicit
+ * shell environment variables. Makes Windows setup zero-friction.
+ */
+function loadDotEnv(filePath) {
+  if (!existsSync(filePath)) return
+  try {
+    const raw = readFileSync(filePath, 'utf8')
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      const eq = trimmed.indexOf('=')
+      if (eq <= 0) continue
+      const key = trimmed.slice(0, eq).trim()
+      let val = trimmed.slice(eq + 1).trim()
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1)
+      }
+      if (process.env[key] === undefined || process.env[key] === '') {
+        process.env[key] = val
+      }
+    }
+  } catch {
+    /* ignore unreadable env files */
+  }
+}
+
+loadDotEnv(join(REPO_ROOT, '.env.local'))
+loadDotEnv(join(REPO_ROOT, '.env'))
+
+const ENGINE = (process.env.JARVIS_ENGINE ?? 'antigravity').trim().toLowerCase()
+
+function resolvePythonBin() {
+  if (process.env.JARVIS_PYTHON) return process.env.JARVIS_PYTHON
+  const winVenv = join(REPO_ROOT, '.venv', 'Scripts', 'python.exe')
+  if (existsSync(winVenv)) return winVenv
+  const unixVenv = join(REPO_ROOT, '.venv', 'bin', 'python')
+  if (existsSync(unixVenv)) return unixVenv
+  return process.platform === 'win32' ? 'python' : 'python3'
+}
 
 const PORT = Number(process.env.JARVIS_BRIDGE_PORT ?? 8787)
 
@@ -1086,7 +1135,11 @@ if (!LOOPBACK) {
 console.log(
   `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
 )
-console.log(`[jarvis] model ${MODEL} · effort ${EFFORT}`)
+console.log(
+  ENGINE === 'antigravity'
+    ? `[jarvis] engine antigravity · model ${process.env.JARVIS_MODEL?.trim() || 'SDK default'}`
+    : `[jarvis] engine claude · model ${MODEL} · effort ${EFFORT}`,
+)
 console.log(
   `[jarvis] MCP servers from config: ${Object.keys(MCP_SERVERS).join(', ') || 'none'}` +
     (ACCOUNT_CONNECTORS ? ' · account connectors ON' : ' · account connectors off'),
@@ -1100,7 +1153,7 @@ console.log(
 // at the tool boundary from one that is broken, and this is the one place the
 // difference can be stated before anybody asks a question that depends on it.
 if (DISABLED.size) console.log(`[jarvis] disabled: ${[...DISABLED].join(', ')}`)
-if (!DISABLED.has('browser')) void chromeAvailable().then((ok) => {
+if (ENGINE !== 'antigravity' && !DISABLED.has('browser')) void chromeAvailable().then((ok) => {
   console.log(
     ok
       ? `[jarvis] browser control ready${ALLOW_WRITES ? '' : ' (reading only — clicking and typing need JARVIS_ALLOW_WRITES=1)'}`
@@ -1126,8 +1179,114 @@ const RESULT_FAILURES = {
   default: 'The turn ended without an answer.',
 }
 
+function attachAntigravitySession(socket) {
+  const send = (msg) => {
+    if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(msg))
+  }
+
+  const pyBin = resolvePythonBin()
+  const workerScript = join(BRIDGE_DIR, 'antigravity_worker.py')
+  const worker = spawn(pyBin, ['-u', workerScript], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      JARVIS_ALLOW_WRITES: ALLOW_WRITES ? '1' : '0',
+      PYTHONUTF8: '1',
+    },
+    shell: false,
+  })
+
+  const PREFIX = '__JARVIS__:'
+  let buffer = ''
+  let closed = false
+
+  worker.stdout.on('data', (chunk) => {
+    buffer += chunk.toString('utf8')
+    let idx
+    while ((idx = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, idx).replace(/\r$/, '')
+      buffer = buffer.slice(idx + 1)
+      if (!line.startsWith(PREFIX)) {
+        if (process.env.JARVIS_DEBUG === '1' && line.trim()) {
+          console.log('[antigravity stdout]', line)
+        }
+        continue
+      }
+      const rawJson = line.slice(PREFIX.length)
+      try {
+        const msg = JSON.parse(rawJson)
+        send(msg)
+      } catch (err) {
+        console.error('[jarvis] malformed worker json:', err)
+      }
+    }
+  })
+
+  worker.stderr.on('data', (chunk) => {
+    const text = chunk.toString('utf8').trim()
+    if (text) console.error(text)
+  })
+
+  worker.on('error', (err) => {
+    console.error('[jarvis] failed to spawn antigravity worker:', err)
+    send({
+      type: 'error',
+      message: `No se pudo iniciar el motor de Antigravity: ${err.message}`,
+    })
+    socket.close()
+  })
+
+  worker.on('exit', (code) => {
+    if (!closed) {
+      console.error(`[jarvis] antigravity worker exited unexpectedly (${code})`)
+      send({
+        type: 'error',
+        message: 'El motor de Antigravity se detuvo inesperadamente.',
+      })
+      socket.close()
+    }
+  })
+
+  socket.on('message', (raw) => {
+    let msg
+    try {
+      msg = JSON.parse(raw.toString())
+    } catch {
+      return
+    }
+    if (
+      (msg.type === 'ask' && typeof msg.text === 'string') ||
+      msg.type === 'interrupt'
+    ) {
+      if (worker.stdin.writable) {
+        worker.stdin.write(JSON.stringify(msg) + '\n')
+      }
+    }
+  })
+
+  socket.on('close', () => {
+    console.log('[jarvis] client disconnected')
+    closed = true
+    try {
+      worker.stdin.end()
+    } catch {
+      /* ignore */
+    }
+    try {
+      worker.kill()
+    } catch {
+      /* ignore */
+    }
+  })
+}
+
 wss.on('connection', (socket) => {
   console.log('[jarvis] client connected')
+
+  if (ENGINE === 'antigravity') {
+    attachAntigravitySession(socket)
+    return
+  }
 
   // Answer the HUD straight away rather than making it wait for the agent's
   // first turn. Refined later by the real init message.

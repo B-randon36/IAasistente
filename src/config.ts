@@ -75,6 +75,13 @@ export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? 'ws://local
 export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
 
 /**
+ * Language for browser speech recognition and system TTS fallback.
+ * Defaults to 'es-ES' for Spanish; set VITE_LANG=en-GB in .env.local for English.
+ */
+export const VOICE_LANG = str(import.meta.env.VITE_LANG) ?? 'es-ES'
+export const IS_SPANISH = VOICE_LANG.toLowerCase().startsWith('es')
+
+/**
  * Speech output engine.
  *
  * false (default) — the browser's own speechSynthesis. Runs on-device, so

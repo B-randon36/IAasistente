@@ -5,6 +5,8 @@ import {
   TTS_ENGINE,
   KOKORO_VOICE,
   BRIDGE_HTTP_URL,
+  VOICE_LANG,
+  IS_SPANISH,
 } from '../config'
 import * as kokoro from './kokoro'
 import { caps } from './capabilities'
@@ -204,14 +206,39 @@ function score(v: SpeechSynthesisVoice): number {
   return s
 }
 
+function scoreSpanish(v: SpeechSynthesisVoice): number {
+  const n = v.name.toLowerCase()
+  let s = 0
+  if (/\b(alvaro|álvaro|pablo|raul|raúl|jorge|tomas|tomás|diego|carlos|alonso|dario|darío)\b/.test(n)) s += 90
+  else if (n.includes('google español')) s += 75
+  else if (n.includes('microsoft')) s += 55
+  else s += 40
+
+  if (n.includes('natural') || n.includes('online')) s += 30
+  if (v.lang.toLowerCase() === VOICE_LANG.toLowerCase()) s += 20
+  else if (/^es/i.test(v.lang)) s += 10
+
+  if (/\b(helena|sabina|laura|elena|dalia|paloma|elvira|monica|mónica|paulina)\b/.test(n)) {
+    s -= 25
+  }
+  return s
+}
+
 /** Only voices that scored on a name match, not merely on being English —
  *  otherwise the picker cycles through a dozen US novelty voices. */
 const USABLE = 40
 
 /** Best-first list of usable voices — also what the voice picker cycles. */
 export function candidateVoices(): SpeechSynthesisVoice[] {
-  return speechSynthesis
-    .getVoices()
+  const all = speechSynthesis.getVoices()
+  if (IS_SPANISH) {
+    return all
+      .filter((v) => /^es/i.test(v.lang))
+      .map((v) => ({ v, s: scoreSpanish(v) }))
+      .sort((a, b) => b.s - a.s)
+      .map((x) => x.v)
+  }
+  return all
     .filter((v) => /^en/i.test(v.lang))
     .map((v) => ({ v, s: score(v) }))
     .filter((x) => x.s >= USABLE)
@@ -236,7 +263,12 @@ function pickVoice(): SpeechSynthesisVoice | null {
     localStorage.removeItem(VOICE_PREF_KEY)
   }
 
-  cachedVoice = candidateVoices()[0] ?? all.find((v) => /^en/i.test(v.lang)) ?? null
+  const fallbackPrefix = IS_SPANISH ? /^es/i : /^en/i
+  cachedVoice =
+    candidateVoices()[0] ??
+    all.find((v) => fallbackPrefix.test(v.lang)) ??
+    all[0] ??
+    null
   return cachedVoice
 }
 
@@ -323,7 +355,7 @@ function shape(text: string): string {
       // The vocative wants its comma — that small beat before "sir" does most
       // of the characterisation. Anchored to a following pause or end of line
       // so the honorific is left alone: "Sir Isaac Newton" is not a vocative.
-      .replace(/([^,\s])\s+(sir)(\s*[.,!?;:]|\s*$)/gi, '$1, $2$3')
+      .replace(/([^,\s])\s+(sir|señor)(\s*[.,!?;:]|\s*$)/gi, '$1, $2$3')
       .replace(/\s+/g, ' ')
       .trim()
   )
@@ -477,7 +509,7 @@ export function createSpeaker(): Speaker {
       const u = new SpeechSynthesisUtterance(text)
       const voice = pickVoice()
       if (voice) u.voice = voice
-      u.lang = voice?.lang ?? 'en-GB'
+      u.lang = voice?.lang ?? VOICE_LANG
       // Deliberate, and deliberately invariant — the character's pace does not
       // change with stakes, and that steadiness is most of the effect. This
       // lands around 130 wpm, below the median for film dialogue.

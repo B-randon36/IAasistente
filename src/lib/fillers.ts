@@ -17,36 +17,64 @@
  *     so it goes at the end, and only sometimes.
  */
 
+import { IS_SPANISH } from '../config'
+
 /** Said as soon as the first tool fires, before any answer exists. */
-const WORKING = [
-  'Working on it, sir.',
-  'Compiling.',
-  'Retrieving.',
-  'Accessing the archive.',
-  'Cross-referencing.',
-  'Running the query now.',
-  'Searching.',
-  'Under way.',
-]
+const WORKING = IS_SPANISH
+  ? [
+      'Trabajando en ello, señor.',
+      'Ejecutando.',
+      'Procesando.',
+      'Consultando el sistema.',
+      'En marcha, señor.',
+      'Verificando.',
+    ]
+  : [
+      'Working on it, sir.',
+      'Compiling.',
+      'Retrieving.',
+      'Accessing the archive.',
+      'Cross-referencing.',
+      'Running the query now.',
+      'Searching.',
+      'Under way.',
+    ]
 
 /** Acknowledging an order where no tool is involved. */
-const ACKNOWLEDGE = [
-  'As you wish, sir.',
-  'Very good, sir.',
-  'Certainly.',
-  'Understood.',
-  'Consider it done.',
-  'Directly, sir.',
-]
+const ACKNOWLEDGE = IS_SPANISH
+  ? [
+      'Como guste, señor.',
+      'Muy bien, señor.',
+      'Por supuesto.',
+      'Entendido.',
+      'Considérelo hecho.',
+      'De inmediato, señor.',
+    ]
+  : [
+      'As you wish, sir.',
+      'Very good, sir.',
+      'Certainly.',
+      'Understood.',
+      'Consider it done.',
+      'Directly, sir.',
+    ]
 
 /** Answering to his name, before the user has said what they want. */
-const ATTENTION = [
-  'Yes, sir?',
-  'Sir?',
-  'At your service, sir.',
-  'Standing by.',
-  'Awake, sir.',
-]
+const ATTENTION = IS_SPANISH
+  ? [
+      '¿Sí, señor?',
+      '¿Señor?',
+      'A sus órdenes, señor.',
+      'En línea.',
+      'Escucho, señor.',
+    ]
+  : [
+      'Yes, sir?',
+      'Sir?',
+      'At your service, sir.',
+      'Standing by.',
+      'Awake, sir.',
+    ]
 
 /**
  * Avoids repeating the same phrase twice running, which is what makes canned
@@ -188,6 +216,15 @@ function split(toolName: string): { server: string; tool: string } {
 
 /** A phrase suited to the tool that just fired. */
 export function forTool(toolName: string): string {
+  if (IS_SPANISH) {
+    const low = toolName.toLowerCase()
+    if (/open_app|browser|chrome|navigate/.test(low)) return 'Abriendo, señor.'
+    if (/volume/.test(low)) return 'Ajustando el volumen.'
+    if (/screenshot/.test(low)) return 'Capturando la pantalla.'
+    if (/search|web|fetch|read_url/.test(low)) return 'Buscando, señor.'
+    if (/run_command|bash/.test(low)) return 'Ejecutando el comando.'
+    return working()
+  }
   const { server, tool } = split(toolName)
   for (const r of pickers) {
     const hit =

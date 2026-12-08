@@ -25,3 +25,8 @@ dist-ssr
 
 # Copied out of node_modules by scripts/start.mjs — 34MB of build output.
 public/mediapipe/
+
+# Python virtual environment for Antigravity bridge
+.venv/
+__pycache__/
+*.pyc

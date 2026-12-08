@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node scripts/start.mjs",
+    "desktop": "node scripts/desktop.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
